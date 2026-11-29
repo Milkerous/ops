@@ -12,3 +12,6 @@ __pycache__/
 
 # E11-E12 generated local data
 data/
+
+# E13 local project package
+/e13-upstream-student.zip

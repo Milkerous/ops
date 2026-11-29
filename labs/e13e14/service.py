@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -12,15 +13,10 @@ sys.path[:0] = ['/course/labs/e8e10', '/course/labs/e11e12/vendor', '/app']
 from lab import scan, patch, validate
 from draft.autobuild import auto_build
 from buildchecker.fullcheck import full_check
-import subprocess
-
-try:
-    subprocess.run(['git', 'config', '--global', '--add', 'safe.directory', '*'], check=False, capture_output=True)
-except Exception:
-    pass
 
 ROOT = Path('/course').resolve()
 ROLE = os.environ['E14_ROLE']
+subprocess.run(['git', 'config', '--system', '--add', 'safe.directory', '*'], check=True)
 
 
 def local(value, area='work'):
@@ -101,7 +97,12 @@ def run(data):
         candidate = out / 'candidate.patch'
         candidate.write_text(diff, encoding='utf-8')
         save(out / 'repair-plan.json', edits)
-        verdict = validate(project, candidate, out / 'validation')
+        verdict = validate(
+            project,
+            candidate,
+            out / 'validation',
+            value_macro=data.get('validation_macro', 'VALUE'),
+        )
         if not verdict['accepted']:
             raise ValueError('Patch rejected: ' + str(verdict))
         return {'status': 'SUCCEEDED', 'patch': str(candidate),

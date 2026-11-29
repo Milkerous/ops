@@ -39,11 +39,15 @@ jobs:
           set -euo pipefail
           git config --local user.name 999999999
           git config --local user.email ci@example.invalid
-          docker build --progress=plain \
-            --build-arg BASE_IMAGE=python:3.13-slim@sha256:f82c96458eedc847b233e582eb31336f4954b39cae020b6dcf5b3ed0e5cbcd74 \
-            --build-arg DOCKER_CLI_IMAGE=docker:28.5.1-cli@sha256:9190b0613792e658a7783cf14b2d5ace5941bb68ede7276922ea36ee457d76ad \
-            -f labs/e11e12/environment/services/buildchecker/Dockerfile \
-            -t course-e11e12:999999999 labs/e11e12/environment
+          for attempt in 1 2 3; do
+            docker build --progress=plain \
+              --build-arg BASE_IMAGE=m.daocloud.io/docker.io/library/python:3.13-slim@sha256:f82c96458eedc847b233e582eb31336f4954b39cae020b6dcf5b3ed0e5cbcd74 \
+              --build-arg DOCKER_CLI_IMAGE=docker:28.5.1-cli@sha256:9190b0613792e658a7783cf14b2d5ace5941bb68ede7276922ea36ee457d76ad \
+              -f labs/e11e12/environment/services/buildchecker/Dockerfile \
+              -t course-e11e12:999999999 labs/e11e12/environment && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 10
+          done
           python3 run_e11e12.py prepare
       - name: Clear Docker Build Cache
         run: docker builder prune -af
@@ -51,8 +55,47 @@ jobs:
         run: |
           set -euo pipefail
           export E14_ROOT="$PWD" E14_IMAGE=course-e11e12:999999999
-          docker compose -f labs/e13e14/compose.yaml -p e14-ci up -d --wait
-          python3 labs/e13e14/orchestrate.py --request data/integration-sample/e12.json --out work/ci-e14
+          docker compose -f labs/e13e14/compose.yaml -p e14-ci up -d
+          for attempt in $(seq 1 30); do
+            healthy=true
+            for port in 18081 18082 18083 18084; do
+              if ! curl -fsS "http://127.0.0.1:${port}/health" >/dev/null; then
+                healthy=false
+              fi
+            done
+            if [ "$healthy" = true ]; then break; fi
+            if [ "$attempt" -eq 30 ]; then
+              E14_ROOT="$PWD" E14_IMAGE=course-e11e12:999999999 docker compose -f labs/e13e14/compose.yaml -p e14-ci ps > work/ci-e14-startup-failure.txt
+              E14_ROOT="$PWD" E14_IMAGE=course-e11e12:999999999 docker compose -f labs/e13e14/compose.yaml -p e14-ci logs --no-color >> work/ci-e14-startup-failure.txt
+              message=$(tail -n 20 work/ci-e14-startup-failure.txt | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-3500)
+              echo "::error::E14 service startup failed: ${message}"
+              exit 1
+            fi
+            sleep 2
+          done
+          if ! python3 labs/e13e14/orchestrate.py --request data/integration-sample/e12.json --out work/ci-e14; then
+            E14_ROOT="$PWD" E14_IMAGE=course-e11e12:999999999 docker compose -f labs/e13e14/compose.yaml -p e14-ci logs --no-color > work/ci-e14-runtime-failure.txt
+            python3 - <<'PY' > work/ci-e14-error-summary.txt
+          import json
+          from pathlib import Path
+          root = Path("work/ci-e14")
+          result = root / "result.json"
+          if result.exists():
+              print(json.dumps(json.loads(result.read_text()).get("error"), ensure_ascii=False))
+          else:
+              print("result.json missing")
+          for name in ("draft-response.json", "baseline-response.json", "target-response.json",
+                       "incremental-response.json", "repair-response.json"):
+              path = root / name
+              if path.exists():
+                  print(name, path.read_text(encoding="utf-8")[:1200])
+          PY
+            message=$(cat work/ci-e14-error-summary.txt | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-3500)
+            echo "::error::E14 orchestration error: ${message}"
+            message=$(tail -n 20 work/ci-e14-runtime-failure.txt | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-3500)
+            echo "::error::E14 service log tail: ${message}"
+            exit 1
+          fi
           python3 labs/e13e14/scan_runtime_logs.py work/ci-e14
           docker compose -f labs/e13e14/compose.yaml -p e14-ci logs --no-color > work/ci-e14-services.log
           python3 labs/e13e14/scan_runtime_logs.py work/ci-e14-services.log
